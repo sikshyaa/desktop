@@ -1,197 +1,120 @@
 # Architecture
 
-Sikshyaa is an offline-first desktop application built with Tauri, SvelteKit, Rust, and SurrealDB.
-
-The current architecture is intentionally simple:
+Sikshyaa is an offline-first desktop video library built with Tauri,
+SvelteKit, Rust and SurrealDB. It is a rewrite of the
+[DLC desktop app](https://github.com/deerwalkrnd/dlc-desktop-app), with one
+big difference: how video file names are read is not hard-coded but written
+per source in the [pattern language](./patterns.md).
 
 ```text
-SvelteKit frontend
+SvelteKit frontend (src/)
+        |  invoke(...)            <video src="media://...">
+        v                                  |
+Tauri commands + media protocol (src-tauri/src)
         |
         v
-Tauri commands and startup integration (`src-tauri/src`)
+sikshyaa_core (src-tauri/core) ----> SurrealDB (sources, watch progress)
         |
         v
-SikshyaaApp (`src-tauri/core/src/app.rs`)
-        |
-        v
-SurrealDB
+video folders (scanned into an in-memory index)
+
+sikshyaa-check CLI (src-tauri/cli) ----> sikshyaa_core (no database)
 ```
 
-## Responsibilities
+## What is stored, what is derived
 
-### `src-tauri/src` — presentation and framework integration
+- **Stored in SurrealDB**: what users author or accumulate. `source` records
+  (name, folder, pattern program) and `progress` records (watch position per
+  lesson).
+- **Derived on every scan**: the catalogue of classes, subjects, chapters,
+  lessons and teachers. The folders are the source of truth, so renamed or
+  deleted videos can never leave stale data behind. Scanning thousands of
+  files takes milliseconds. Lesson ids are a hash of the file's absolute path,
+  so links and progress survive rescans and restarts.
 
-This is the Tauri-facing layer. It owns:
+## Crates
 
-- Tauri commands
-- Application startup
-- Managed Tauri state
-- Filesystem and application paths
-- Plugins and window configuration
-- Logging initialization
-- Converting application results into frontend responses
+### `src-tauri/core` (`sikshyaa_core`): domain
 
-Tauri handlers should remain thin. They should receive frontend input, call `SikshyaaApp`, and return a frontend-safe result.
+No Tauri or frontend code. This is the only crate with tests, and CI requires
+90% line coverage for it.
 
-### `src-tauri/core` — application and domain code
+| Module     | Responsibility                                                                       |
+| ---------- | ------------------------------------------------------------------------------------ |
+| `pattern`  | The pattern language: lexer, parser, `match` templates, evaluator, builtins, presets |
+| `catalog`  | `Entry` (what a pattern reads from a name), `Syllabus`, lesson-number rules          |
+| `library`  | Scans sources into an immutable `Index`; search; serializable views; CLI report      |
+| `progress` | Watch-progress rules (resume, completion, continue watching)                         |
+| `media`    | Serves video files with HTTP range support                                           |
+| `models`   | `Source` / `NewSource` and their SurrealDB records                                   |
+| `app`      | `SikshyaaApp` façade: source CRUD, pattern tools, rescans, queries, progress         |
 
-The core crate contains Sikshyaa-specific behavior and types. It should not depend on Tauri or frontend code.
+`SikshyaaApp` owns the SurrealDB connection and the current `Index`
+(`RwLock<Arc<Index>>`). Creating, editing or deleting a source triggers a
+rescan; `rescan()` can also be called directly.
 
-It currently contains:
+### `src-tauri/src`: Tauri integration
 
-- `SikshyaaApp`, the application façade
-- Domain models such as `Video` and `Source`
-- Domain/application errors
-- Use-case methods such as `create_video`
-- Core tests using the in-memory SurrealDB engine
+Startup, managed state, thin `#[tauri::command]` handlers, conversion of
+errors into `{ message, line, column }` for the frontend, and the `media://`
+protocol that streams lesson videos by id. Only files found by a scan can be
+served.
 
-At the moment, `SikshyaaApp` owns the SurrealDB connection directly. This is the architecture currently implemented—not a repository abstraction yet.
+### `src-tauri/cli` (`sikshyaa-check`)
 
-### `core/src/models` — domain models
+Checks a folder against a pattern before it is copied to school computers.
+All logic lives in `sikshyaa_core::library::report`.
 
-Models describe Sikshyaa concepts and their data:
+## Startup
 
-```rust
-pub struct Video {
-    pub grade: String,
-    pub subject: String,
-    pub topic: String,
-    pub sub_topic: String,
-    pub teacher_name: Option<String>,
-    pub source: Option<String>,
-}
-```
-
-Models should primarily contain data and model-level invariants. Operations that coordinate persistence or other services belong on `SikshyaaApp` or a future application service, rather than directly inside `models::video`.
-
-## Startup and database lifecycle
-
-The Tauri `run` function initializes logging and creates the application state during the `setup` hook:
-
-1. Load local `.env` values.
-2. Initialize the `tracing` subscriber.
-3. Resolve Tauri's platform-specific application data directory.
-4. Create the directory if necessary.
-5. Open the file-backed SurrealDB database at `sikshyaa.db`.
-6. Register `SikshyaaApp` with `app.manage(...)`.
-7. Start the Tauri event loop.
-
-```rust
-.setup(|app| {
-    let app_data_dir = app.path().app_data_dir()?;
-    std::fs::create_dir_all(&app_data_dir)?;
-
-    let database_path = app_data_dir.join("sikshyaa.db");
-    let sikshyaa_app = tauri::async_runtime::block_on(
-        SikshyaaApp::with_file_surreal(&database_path),
-    )?;
-
-    app.manage(sikshyaa_app);
-    Ok(())
-})
-```
-
-Initialization happens before the application accepts commands, so handlers receive a ready `SikshyaaApp`.
+1. Load `.env`, initialise `tracing`.
+2. Open the file-backed SurrealDB at `<app data>/sikshyaa.db` and define the
+   `source` and `progress` tables.
+3. If there are no sources and a `DLC` folder exists next to the executable
+   (or in the working directory), add it with the DLC preset.
+4. Scan every source, then register `SikshyaaApp` with `app.manage(...)`.
 
 ## Accessing application state from a handler
 
-Once a command is added, Tauri injects the managed application state using `tauri::State`:
-
 ```rust
 #[tauri::command]
-async fn some_command(
-    app: tauri::State<'_, SikshyaaApp>,
-) -> Result<(), String> {
-    tracing::debug!("some_command invoked");
-    // Call an application method through `app`.
-    Ok(())
+fn list_classes(app: tauri::State<'_, SikshyaaApp>) -> Vec<ClassSummary> {
+    app.classes()
 }
 ```
 
-The command should not create another database connection. It should use the already initialized state.
+Handlers never open another database connection.
 
 ## Logging
 
-Logging is initialized once before the Tauri builder using `tracing` and `tracing-subscriber`. Because the subscriber is process-global, handlers and core methods can log directly:
-
-```rust
-tracing::debug!(subject = %video.subject, "creating video");
-tracing::info!("video created");
-```
-
-For local development:
-
-```bash
-cp .env.example .env
-pnpm tauri dev
-```
-
-The example environment contains:
-
-```env
-RUST_LOG=debug
-```
-
-Logs are printed in the terminal that runs `pnpm tauri dev`. `RUST_LOG` can be changed to reduce noise, for example:
+`tracing` is initialised once before the Tauri builder:
 
 ```env
 RUST_LOG=desktop_lib=debug,sikshyaa_core=debug,surrealdb=info
 ```
 
-## Error handling
+## Testing and coverage
 
-Fallible operations return `Result` rather than panicking. For example, database creation returns an `Option<Video>` because the database may not return a record. The application converts the missing value into a domain error:
-
-```rust
-let created: Option<Video> = self.db.create("video").content(video).await?;
-let created = created.ok_or(SikshyaaError::VideoNotCreated)?;
-Ok(created)
+```bash
+just test            # cargo test -p sikshyaa_core
+just test-coverage   # cargo llvm-cov -p sikshyaa_core --fail-under-lines $COVERAGE_THRESHOLD
+just check           # cargo check --workspace (app + core + CLI)
 ```
 
-This keeps failure visible to the caller and avoids `unwrap()` in application code.
-
-## Testing
-
-Core tests can initialize an isolated in-memory database:
-
-```rust
-let app = SikshyaaApp::with_memory_surreal().await?;
-let created = app.create_video(video).await?;
-```
-
-The existing `create_video` test verifies that a video can be created and returned without touching the user's persistent database.
+`COVERAGE_THRESHOLD` is read from `.env.example` by both the justfile and CI.
+Core tests use the in-memory SurrealDB engine and temporary folders, and never
+touch the user's database. The DLC preset is checked against a port of the
+original app's parser.
 
 ## Where should new code go?
 
-| Code                                        | Location                                   |
-| ------------------------------------------- | ------------------------------------------ |
-| Tauri command                               | `src-tauri/src`                            |
-| Tauri state/startup/plugin setup            | `src-tauri/src`                            |
-| Domain/application error                    | `core/src/error.rs`                        |
-| Domain model                                | `core/src/models`                          |
-| Application use case                        | `core/src/app.rs`                          |
-| SurrealDB initialization                    | `core/src/app.rs`, called by Tauri startup |
-| Frontend-specific DTO or display formatting | frontend `src`                             |
-| Database-specific query logic               | currently `core/src/app.rs`                |
-
-## FAQ
-
-### Where do models go?
-
-Put Sikshyaa concepts such as `Video` and `Source` in `core/src/models`. Keep frontend-only display types in the frontend and Tauri transport types in `src-tauri/src`.
-
-### Where does application-specific knowledge go?
-
-Rules about Sikshyaa behavior belong in `core`. Tauri-specific knowledge—commands, paths, windows, plugins, and lifecycle hooks—belongs in `src-tauri/src`.
-
-### Should I put `create_video` in `models::video`?
-
-Not currently. `Video` is a domain value, while creating a video is an application operation involving persistence. `SikshyaaApp::create_video` is the current appropriate location.
-
-### Is there a repository pattern yet?
-
-No. The current implementation uses SurrealDB directly inside `SikshyaaApp`. A repository abstraction may be introduced later if the project needs alternate storage, more isolated unit tests, or a larger persistence layer. It is deliberately not part of the current architecture.
-
-### Why is the core a separate crate?
-
-It prevents domain/application code from becoming coupled to Tauri and makes the core testable independently. It also leaves room for another interface, such as a CLI, in the future.
+| Code                                  | Location                      |
+| ------------------------------------- | ----------------------------- |
+| Pattern language feature or builtin   | `core/src/pattern`            |
+| New preset                            | `core/src/pattern/presets.rs` |
+| Library behaviour (grouping, sorting) | `core/src/library`            |
+| Data shaped for a page                | `core/src/library/views.rs`   |
+| Persisted entity                      | `core/src/models` + `app.rs`  |
+| Domain error                          | `core/src/error.rs`           |
+| Tauri command / protocol / startup    | `src-tauri/src/lib.rs`        |
+| Frontend command wrapper and types    | `src/lib/api.ts`              |

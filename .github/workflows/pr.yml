@@ -9,7 +9,7 @@ env:
 
 jobs:
   rust-checks:
-    name: Rust (fmt, test, coverage)
+    name: Rust (fmt, check, domain tests, coverage)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -43,8 +43,15 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      - name: Run tests
-        run: cargo test --all-features --workspace
+      - name: Type-check the workspace (app, core, CLI)
+        run: |
+          # tauri::generate_context! needs the frontend output folder to exist
+          mkdir -p ../build
+          cargo check --workspace --all-targets
+
+      # Only the domain (sikshyaa_core) is tested; the app and CLI are thin.
+      - name: Run domain tests
+        run: cargo test -p sikshyaa_core
 
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@cargo-llvm-cov
@@ -59,7 +66,7 @@ jobs:
           echo "COVERAGE_THRESHOLD=$THRESHOLD" >> "$GITHUB_ENV"
 
       - name: Enforce coverage threshold
-        run: cargo llvm-cov --workspace --fail-under-lines "$COVERAGE_THRESHOLD"
+        run: cargo llvm-cov -p sikshyaa_core --fail-under-lines "$COVERAGE_THRESHOLD"
 
   frontend-checks:
     name: Frontend (prettier)

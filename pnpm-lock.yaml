@@ -10,6 +10,9 @@ importers:
       "@tauri-apps/api":
         specifier: ^2
         version: 2.11.1
+      "@tauri-apps/plugin-dialog":
+        specifier: ^2.8.4
+        version: 2.8.4
       "@tauri-apps/plugin-opener":
         specifier: ^2
         version: 2.5.4
@@ -1075,6 +1078,12 @@ packages:
         integrity: sha512-M2FPuYND2m+wh5hfW9ZpSdxMPdEJovPBWwoHJmwUpysTYNHaOkVFN419m/K0LIgjb/7KU2vBgsUepJWugQCvAA==,
       }
 
+  "@tauri-apps/api@2.12.5":
+    resolution:
+      {
+        integrity: sha512-G9QIMt5fzED+aS4QhVK3w1HWLKpLIwH/MnpCr9z1ugGEHnS2ORmqrLkc0uALOjRK4qXJy+4Yiw8LDl/KicC1Hg==,
+      }
+
   "@tauri-apps/cli-darwin-arm64@2.11.4":
     resolution:
       {
@@ -1186,6 +1195,12 @@ packages:
       }
     engines: { node: ">= 10" }
     hasBin: true
+
+  "@tauri-apps/plugin-dialog@2.8.4":
+    resolution:
+      {
+        integrity: sha512-+6ZOiXenOaxXwb8qCbBPdT2jX2cFPaVVHGIskrpmJLpmWj+qKRTD6X/z9x7hTdSQn7NedcoXCkWGej4a7dC4lw==,
+      }
 
   "@tauri-apps/plugin-opener@2.5.4":
     resolution:
@@ -2740,6 +2755,8 @@ snapshots:
 
   "@tauri-apps/api@2.11.1": {}
 
+  "@tauri-apps/api@2.12.5": {}
+
   "@tauri-apps/cli-darwin-arm64@2.11.4":
     optional: true
 
@@ -2786,6 +2803,10 @@ snapshots:
       "@tauri-apps/cli-win32-arm64-msvc": 2.11.4
       "@tauri-apps/cli-win32-ia32-msvc": 2.11.4
       "@tauri-apps/cli-win32-x64-msvc": 2.11.4
+
+  "@tauri-apps/plugin-dialog@2.8.4":
+    dependencies:
+      "@tauri-apps/api": 2.12.5
 
   "@tauri-apps/plugin-opener@2.5.4":
     dependencies:
