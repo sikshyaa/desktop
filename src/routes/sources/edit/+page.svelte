@@ -11,6 +11,9 @@
     type Preset,
     type Preview,
   } from "$lib/api";
+  import Icon from "$lib/components/Icon.svelte";
+  import PatternEditor from "$lib/components/PatternEditor.svelte";
+  import TeacherNav from "$lib/components/TeacherNav.svelte";
 
   const id = $derived(page.url.searchParams.get("id"));
 
@@ -21,7 +24,6 @@
   let error = $state("");
   let saving = $state(false);
 
-  // Live feedback while editing the pattern.
   let info = $state<PatternInfo | null>(null);
   let compileError = $state<CommandError | null>(null);
   let sample = $state("");
@@ -48,34 +50,29 @@
       .catch((e) => (error = errorMessage(e)));
   });
 
-  // Recompile (debounced) whenever the pattern changes.
-  $effect(() => {
-    const src = pattern;
-    const timer = setTimeout(() => {
-      api
-        .checkPattern(src)
-        .then((i) => {
-          info = i;
-          compileError = null;
-        })
-        .catch((e: CommandError) => {
-          info = null;
-          compileError = e;
-        });
-    }, 250);
-    return () => clearTimeout(timer);
-  });
+  /** Used by the editor's linter; also keeps the summary line up to date. */
+  async function check(src: string) {
+    try {
+      info = await api.checkPattern(src);
+      compileError = null;
+      return info;
+    } catch (e) {
+      info = null;
+      compileError = e as CommandError;
+      throw e;
+    }
+  }
 
-  // Re-run the sample file name against the pattern.
+  // Re-run the sample file name whenever it or the pattern changes.
   $effect(() => {
-    const [src, name] = [pattern, sample.trim()];
-    if (!name) {
+    const [src, file] = [pattern, sample.trim()];
+    if (!file) {
       test = null;
       return;
     }
     const timer = setTimeout(() => {
       api
-        .testFileName(src, name)
+        .testFileName(src, file)
         .then((t) => (test = t))
         .catch(() => (test = null));
     }, 250);
@@ -95,9 +92,8 @@
   }
 
   function usePreset(e: Event) {
-    const p = presets.find(
-      (p) => p.id === (e.currentTarget as HTMLSelectElement).value,
-    );
+    const select = e.currentTarget as HTMLSelectElement;
+    const p = presets.find((p) => p.id === select.value);
     if (
       p &&
       (!pattern.trim() ||
@@ -105,7 +101,7 @@
     ) {
       pattern = p.pattern;
     }
-    (e.currentTarget as HTMLSelectElement).value = "";
+    select.value = "";
   }
 
   async function runPreview() {
@@ -152,224 +148,203 @@
       : [];
 </script>
 
-<nav class="mb-2 text-sm text-slate-500">
-  <a href="/sources" class="hover:underline">Sources</a> /
-</nav>
-<h1 class="mb-4 text-2xl font-bold">{id ? "Edit source" : "Add source"}</h1>
+<TeacherNav />
+<h1 class="mb-6 text-3xl font-extrabold">
+  {id ? "Edit video folder" : "Add a video folder"}
+</h1>
 
-<form class="grid gap-6 lg:grid-cols-2" onsubmit={save}>
-  <div class="space-y-4">
+<form class="space-y-6" onsubmit={save}>
+  <div class="grid gap-4 md:grid-cols-2">
     <div>
       <label class="label" for="name">Name</label>
       <input
         id="name"
-        class="w-full rounded-lg border-slate-300"
+        class="min-h-12 w-full rounded-md"
         bind:value={name}
+        placeholder="e.g. DLC videos"
         required
       />
     </div>
     <div>
-      <label class="label" for="path">Video folder</label>
+      <label class="label" for="path">Folder</label>
       <div class="flex gap-2">
         <input
           id="path"
-          class="w-full rounded-lg border-slate-300"
+          class="min-h-12 w-full rounded-md font-mono text-sm"
           bind:value={path}
           required
         />
-        <button type="button" class="btn-secondary" onclick={browse}
-          >Browse…</button
-        >
+        <button type="button" class="btn-quiet" onclick={browse}>
+          <Icon name="folder" /> Choose
+        </button>
       </div>
     </div>
+  </div>
+
+  <div class="grid gap-6 lg:grid-cols-[1fr_20rem]">
     <div>
-      <div class="mb-1 flex items-center">
-        <label class="label mb-0" for="pattern">Pattern</label>
+      <div class="mb-1 flex flex-wrap items-end gap-2">
+        <span class="label mb-0">Naming pattern</span>
         <select
-          class="ml-auto rounded-lg border-slate-300 py-1 text-sm"
+          class="ml-auto min-h-9 rounded-md py-1 text-sm"
           onchange={usePreset}
+          aria-label="Start from a preset"
         >
           <option value="">Start from a preset…</option>
           {#each presets as p (p.id)}<option value={p.id}>{p.name}</option
             >{/each}
         </select>
       </div>
-      <textarea
-        id="pattern"
-        class="h-80 w-full rounded-lg border-slate-300 font-mono text-sm {compileError
-          ? 'border-red-400'
-          : ''}"
-        spellcheck="false"
-        bind:value={pattern}></textarea>
-      {#if compileError}
-        <p class="mt-1 text-sm text-red-700">{errorMessage(compileError)}</p>
-      {:else if info}
-        <p class="mt-1 text-sm text-emerald-700">
-          Pattern OK · reads .{info.extensions.join(", .")} files · {info
-            .templates.length} match line{info.templates.length === 1
-            ? ""
-            : "s"}
-        </p>
-      {/if}
+      <PatternEditor bind:value={pattern} {check} label="Naming pattern" />
+      <p class="mt-2 min-h-6 text-sm" aria-live="polite">
+        {#if compileError}
+          <span class="font-semibold text-accent"
+            >Line {compileError.line}: {compileError.message}</span
+          >
+        {:else if info}
+          <span class="text-done"
+            >✓ Pattern is correct · reads .{info.extensions.join(", .")} files</span
+          >
+        {/if}
+      </p>
     </div>
-    {#if error}<p class="text-red-700">{error}</p>{/if}
-    <div class="flex gap-2">
-      <button class="btn" disabled={saving || !!compileError}
-        >{saving ? "Saving…" : "Save"}</button
-      >
-      <button
-        type="button"
-        class="btn-secondary"
-        onclick={runPreview}
-        disabled={previewing || !path || !!compileError}
-      >
-        {previewing ? "Scanning…" : "Preview folder"}
-      </button>
-    </div>
-  </div>
 
-  <div class="space-y-4">
-    <details class="card text-sm" open={!id}>
-      <summary class="cursor-pointer font-semibold">How patterns work</summary>
-      <div class="prose prose-sm mt-2 max-w-none">
+    <details class="sheet self-start p-4 text-sm" open={!id}>
+      <summary class="cursor-pointer font-bold">How patterns work</summary>
+      <div class="mt-2 space-y-2 text-ink-soft">
         <p>
-          A pattern is a small program. <code>match</code> lines describe file names
-          (without the extension); the first that fits wins. Inside a template:
-        </p>
-        <ul>
-          <li>
-            <code>{"{field}"}</code> captures text into a field:
-            <code>teacher</code>,
-            <code>class</code>, <code>subject</code>, <code>syllabus</code>,
-            <code>chapter</code>,
-            <code>chapter_title</code>, <code>lesson</code>,
-            <code>lesson_title</code>, or the scratch field <code>rest</code>.
-            <code>{"{_}"}</code> ignores text.
-          </li>
-          <li>
-            <code>[ ... ]</code> marks an optional part. Spaces match one or more
-            spaces.
-          </li>
-          <li>
-            A capture stops at the first place the text after it appears. <code
-              >class</code
-            >
-            and
-            <code>chapter</code> must be whole numbers and <code>lesson</code> a number
-            like 1.2, otherwise the next match is tried.
-          </li>
-        </ul>
-        <p>
-          After a match, these run top to bottom, each optionally ending with <code
-            >when …</code
-          >:
-        </p>
-        <ul>
-          <li><code>let field = expression</code> sets a field</li>
-          <li>
-            <code>warn "message"</code> keeps the lesson but reports a warning
-          </li>
-          <li><code>reject "message"</code> skips the file</li>
-        </ul>
-        <p>
-          Expressions support <code>+ - * / %</code>,
-          <code>== != &lt; &lt;= &gt; &gt;=</code>,
-          <code>and or not in</code>, lists <code>["OLD", "NEW"]</code>, strings
-          with
-          <code>{"{field}"}</code> inside, and functions: upper, lower, trim, title,
-          len, int, text, major, minor, is_number, is_int, replace, contains, starts_with,
-          ends_with, default.
+          <code class="text-ink">match</code> describes a file name (without
+          <code>.mp4</code>). The first one that fits is used.
         </p>
         <p>
-          <code>class</code> and <code>subject</code> are required.
-          <code>chapter</code>
-          defaults to the whole part of <code>lesson</code>.
+          <code class="text-ink">{"{class}"}</code> takes the text at that spot.
+          Fields: teacher, class, subject, syllabus, chapter, chapter_title,
+          lesson, lesson_title, rest.
+          <code class="text-ink">{"{_}"}</code> ignores text.
+          <code class="text-ink">[ … ]</code> is optional.
         </p>
+        <p>
+          <code class="text-ink">class</code> and
+          <code class="text-ink">subject</code> are required.
+        </p>
+        <p>
+          Then <code class="text-ink">let</code>,
+          <code class="text-ink">warn</code> and
+          <code class="text-ink">reject</code> lines can fix or check values,
+          each with an optional <code class="text-ink">when …</code>.
+        </p>
+        <p>Press <kbd>Ctrl</kbd>+<kbd>Space</kbd> for suggestions.</p>
       </div>
     </details>
+  </div>
 
-    <div class="card">
-      <label class="label" for="sample">Try a file name</label>
-      <input
-        id="sample"
-        class="w-full rounded-lg border-slate-300 font-mono text-sm"
-        placeholder="Arjun Khatiwada - 1.2 - Factorization - Polynomials - Mathematics - OLD - 8.mp4"
-        bind:value={sample}
-      />
-      {#if test}
-        {#if test.entry}
-          <table class="mt-3 w-full text-sm">
-            <tbody>
-              {#each fieldRows(test) as [field, value] (field)}
-                <tr class="border-b border-slate-100">
-                  <td class="py-1 pr-4 font-mono text-slate-500">{field}</td>
-                  <td class="py-1">{value}</td>
+  <div class="sheet p-4">
+    <label class="label" for="sample">Try a file name</label>
+    <input
+      id="sample"
+      class="min-h-12 w-full rounded-md font-mono text-sm"
+      placeholder="Arjun Khatiwada - 1.2 - Factorization - Polynomials - Mathematics - OLD - 8.mp4"
+      bind:value={sample}
+    />
+    {#if test}
+      {#if test.entry}
+        <table class="mt-3 w-full text-sm">
+          <tbody class="ruled">
+            {#each fieldRows(test) as [field, value] (field)}
+              <tr>
+                <td class="w-36 py-1 pr-4 font-mono text-(--hl-field)"
+                  >{field}</td
+                >
+                <td class="py-1">{value}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+        {#each test.entry.warnings as w, i (i)}
+          <p class="mt-1 flex items-center gap-1.5 text-sm text-warn">
+            <Icon name="warning" size={16} />{w}
+          </p>
+        {/each}
+      {:else}
+        <p class="mt-2 font-semibold text-accent">
+          Not shown: {test.message}
+        </p>
+      {/if}
+    {/if}
+  </div>
+
+  {#if error}<p class="font-semibold text-accent">{error}</p>{/if}
+
+  <div class="flex flex-wrap gap-2">
+    <button class="btn" disabled={saving || !!compileError}>
+      <Icon name="check" />{saving ? "Saving…" : "Save"}
+    </button>
+    <button
+      type="button"
+      class="btn-quiet"
+      onclick={runPreview}
+      disabled={previewing || !path || !!compileError}
+    >
+      <Icon name="search" />
+      {previewing ? "Looking…" : "Preview this folder"}
+    </button>
+  </div>
+
+  {#if preview}
+    <section class="sheet p-4">
+      <h2 class="text-lg font-bold">
+        {preview.lessonCount} lessons in {preview.classCount} classes ·
+        {preview.skipped.length} not shown · {preview.warnings.length} to check
+      </h2>
+      {#if preview.skipped.length}
+        <h3 class="mt-3 text-sm font-bold text-accent">Not shown</h3>
+        <ul class="ruled max-h-40 overflow-auto text-xs">
+          {#each preview.skipped as s, i (i)}
+            <li class="py-1">
+              <span class="font-mono">{s.path}</span> — {s.message}
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      {#if preview.warnings.length}
+        <h3 class="mt-3 text-sm font-bold text-warn">Check these names</h3>
+        <ul class="ruled max-h-40 overflow-auto text-xs">
+          {#each preview.warnings as w, i (i)}
+            <li class="py-1">
+              <span class="font-mono">{w.path}</span> — {w.message}
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      {#if preview.lessons.length}
+        <div class="mt-3 max-h-96 overflow-auto">
+          <table class="w-full text-sm">
+            <thead class="sticky top-0 bg-sheet text-left text-ink-soft">
+              <tr>
+                <th class="py-1 pr-2">Class</th>
+                <th class="pr-2">Subject</th>
+                <th class="pr-2">Chapter</th>
+                <th class="pr-2">Lesson</th>
+                <th>Teacher</th>
+              </tr>
+            </thead>
+            <tbody class="ruled">
+              {#each preview.lessons as l (l.path)}
+                <tr title={l.path}>
+                  <td class="py-1 pr-2">{l.class}</td>
+                  <td class="pr-2"
+                    >{l.subject}
+                    <span class="text-ink-soft">({l.syllabus})</span></td
+                  >
+                  <td class="pr-2">{l.chapter} {l.chapterTitle}</td>
+                  <td class="pr-2">{l.lesson} {l.lessonTitle}</td>
+                  <td>{l.teacher}</td>
                 </tr>
               {/each}
             </tbody>
           </table>
-          {#each test.entry.warnings as w, i (i)}<p
-              class="mt-1 text-sm text-amber-700"
-            >
-              ⚠ {w}
-            </p>{/each}
-        {:else}
-          <p class="mt-2 text-sm text-red-700">Skipped: {test.message}</p>
-        {/if}
+        </div>
       {/if}
-    </div>
-
-    {#if preview}
-      <div class="card">
-        <h2 class="font-semibold">
-          Preview: {preview.lessonCount} lessons in {preview.classCount} classes,
-          {preview.skipped.length} skipped, {preview.warnings.length} warnings
-        </h2>
-        {#if preview.skipped.length}
-          <h3 class="mt-3 text-sm font-semibold text-red-700">Skipped</h3>
-          <ul class="max-h-40 overflow-auto text-xs">
-            {#each preview.skipped as s, i (i)}<li class="py-1">
-                <span class="font-mono">{s.path}</span> — {s.message}
-              </li>{/each}
-          </ul>
-        {/if}
-        {#if preview.warnings.length}
-          <h3 class="mt-3 text-sm font-semibold text-amber-700">Warnings</h3>
-          <ul class="max-h-40 overflow-auto text-xs">
-            {#each preview.warnings as w, i (i)}<li class="py-1">
-                <span class="font-mono">{w.path}</span> — {w.message}
-              </li>{/each}
-          </ul>
-        {/if}
-        {#if preview.lessons.length}
-          <div class="mt-3 max-h-96 overflow-auto">
-            <table class="w-full text-xs">
-              <thead class="sticky top-0 bg-white text-left text-slate-500">
-                <tr>
-                  <th class="py-1 pr-2">Class</th><th class="pr-2">Subject</th
-                  ><th class="pr-2">Ch.</th><th class="pr-2">Lesson</th><th
-                    >Teacher</th
-                  >
-                </tr>
-              </thead>
-              <tbody>
-                {#each preview.lessons as l (l.path)}
-                  <tr class="border-t border-slate-100" title={l.path}>
-                    <td class="py-1 pr-2">{l.class}</td>
-                    <td class="pr-2"
-                      >{l.subject}
-                      <span class="text-slate-400">({l.syllabus})</span></td
-                    >
-                    <td class="pr-2">{l.chapter} {l.chapterTitle}</td>
-                    <td class="pr-2">{l.lesson} {l.lessonTitle}</td>
-                    <td>{l.teacher}</td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          </div>
-        {/if}
-      </div>
-    {/if}
-  </div>
+    </section>
+  {/if}
 </form>

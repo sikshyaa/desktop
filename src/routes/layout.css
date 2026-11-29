@@ -28,6 +28,14 @@
   --accent-ink: #ffffff;
   --done: #2f7d4e;
   --warn: #a86512;
+  /* pattern editor */
+  --hl-field: #2f5d8a;
+  --hl-capture-bg: #e3ecf7;
+  --hl-string: #3f6b3a;
+  --hl-number: #9a4f12;
+  --hl-func: #6b4e8c;
+  --hl-active-line: #f4efe3;
+  --hl-selection: #d6e2f3;
   color-scheme: light;
 }
 
@@ -43,6 +51,13 @@
   --accent-ink: #1b2420;
   --done: #7fcf98;
   --warn: #f0b45c;
+  --hl-field: #8fc1f0;
+  --hl-capture-bg: #2b3d4c;
+  --hl-string: #b5d99c;
+  --hl-number: #f0b45c;
+  --hl-func: #cfb2f0;
+  --hl-active-line: #2a3631;
+  --hl-selection: #35505f;
   color-scheme: dark;
 }
 
