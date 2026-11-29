@@ -5,7 +5,10 @@
     type ClassSummary,
     type LessonProgress,
   } from "$lib/api";
+  import BookCover from "$lib/components/BookCover.svelte";
   import EmptyState from "$lib/components/EmptyState.svelte";
+  import Icon from "$lib/components/Icon.svelte";
+  import { classColor } from "$lib/covers";
 
   let classes = $state<ClassSummary[]>([]);
   let resume = $state<LessonProgress[]>([]);
@@ -13,7 +16,7 @@
   let error = $state("");
 
   $effect(() => {
-    Promise.all([api.listClasses(), api.continueWatching(8)])
+    Promise.all([api.listClasses(), api.continueWatching(3)])
       .then(([c, r]) => {
         classes = c;
         resume = r;
@@ -21,52 +24,74 @@
       .catch((e) => (error = errorMessage(e)))
       .finally(() => (loaded = true));
   });
+
+  const percent = (p: LessonProgress) =>
+    p.duration > 0 ? Math.min(100, (p.position / p.duration) * 100) : 0;
 </script>
 
 {#if error}
-  <p class="text-red-700">{error}</p>
+  <p class="mb-4 text-accent">{error}</p>
 {/if}
 
 {#if resume.length}
-  <section class="mb-8">
-    <h2 class="mb-3 text-lg font-semibold">Continue watching</h2>
-    <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
-      {#each resume as p (p.lessonId)}
-        <a href={p.href} class="card block hover:border-emerald-400">
-          <p class="truncate font-medium">{p.title}</p>
-          <p class="truncate text-xs text-slate-500">{p.subtitle}</p>
-          <div class="mt-3 h-1.5 rounded bg-slate-100">
-            <div
-              class="h-1.5 rounded bg-emerald-600"
-              style="width: {p.duration > 0
-                ? Math.min(100, (p.position / p.duration) * 100)
-                : 0}%"
-            ></div>
-          </div>
-        </a>
-      {/each}
-    </div>
+  {@const [first, ...others] = resume}
+  <section class="mb-10">
+    <a
+      href={first.href}
+      class="sheet flex items-center gap-4 p-4 hover:border-ink-soft"
+    >
+      <span
+        class="grid size-16 shrink-0 place-items-center rounded-full bg-accent text-accent-ink"
+      >
+        <Icon name="play" size={30} />
+      </span>
+      <span class="min-w-0 flex-1">
+        <span class="block text-sm font-semibold text-ink-soft"
+          >Continue watching</span
+        >
+        <span class="block truncate font-display text-xl font-bold"
+          >{first.title}</span
+        >
+        <span class="block truncate text-ink-soft">{first.subtitle}</span>
+        <span class="mt-2 block h-2 overflow-hidden rounded-full bg-rule">
+          <span class="block h-full bg-accent" style="width: {percent(first)}%"
+          ></span>
+        </span>
+      </span>
+    </a>
+    {#if others.length}
+      <div class="mt-2 flex flex-wrap gap-2">
+        {#each others as p (p.lessonId)}
+          <a href={p.href} class="btn-small max-w-full">
+            <Icon name="play" size={14} />
+            <span class="truncate">{p.title}</span>
+          </a>
+        {/each}
+      </div>
+    {/if}
   </section>
 {/if}
 
-<h1 class="mb-4 text-2xl font-bold">Classes</h1>
+<h1 class="mb-5 text-3xl font-extrabold">Choose your class</h1>
+
 {#if loaded && classes.length === 0}
   <EmptyState title="No lessons yet">
-    Add a video folder on the <a
-      class="text-emerald-700 underline"
-      href="/sources">Sources</a
-    > page and write a pattern describing how its files are named.
+    Ask a teacher to add the lesson videos. Teachers can do this from
+    <a class="font-semibold text-accent underline" href="/teacher"
+      >For teachers</a
+    >.
   </EmptyState>
 {:else}
-  <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+  <div class="grid grid-cols-2 gap-5 sm:grid-cols-3 md:grid-cols-4">
     {#each classes as c (c.number)}
-      <a href="/class/{c.number}" class="card block hover:border-emerald-400">
-        <p class="text-3xl font-bold text-emerald-800">Class {c.number}</p>
-        <p class="mt-1 text-sm text-slate-600">
-          {c.subjectCount} subject{c.subjectCount === 1 ? "" : "s"} · {c.lessonCount}
-          lesson{c.lessonCount === 1 ? "" : "s"}
-        </p>
-      </a>
+      <BookCover
+        href="/class/{c.number}"
+        color={classColor(c.number)}
+        kicker="Class"
+        title={String(c.number)}
+        note="{c.subjectCount} {c.subjectCount === 1 ? 'subject' : 'subjects'}"
+        big
+      />
     {/each}
   </div>
 {/if}

@@ -3,16 +3,15 @@
   import {
     api,
     errorMessage,
-    syllabusLabel,
     type ClassDetail,
-    type Syllabus,
+    type SubjectSummary,
   } from "$lib/api";
+  import BookCover from "$lib/components/BookCover.svelte";
   import EmptyState from "$lib/components/EmptyState.svelte";
+  import Icon from "$lib/components/Icon.svelte";
+  import { coverColor } from "$lib/covers";
 
   const number = $derived(Number(page.params.number));
-  const filter = $derived(
-    page.url.searchParams.get("syllabus") as Syllabus | null,
-  );
 
   let detail = $state<ClassDetail | null>(null);
   let loaded = $state(false);
@@ -20,54 +19,55 @@
 
   $effect(() => {
     const n = number;
-    const f = filter ?? undefined;
     loaded = false;
     api
-      .getClass(n, f)
+      .getClass(n)
       .then((d) => (detail = d))
       .catch((e) => (error = errorMessage(e)))
       .finally(() => (loaded = true));
   });
+
+  // With both syllabi, show two shelves instead of a filter to operate.
+  const shelves = $derived.by(() => {
+    if (!detail) return [];
+    const of = (s: string) => detail!.subjects.filter((x) => x.syllabus === s);
+    return detail.syllabi.length > 1
+      ? [
+          { title: "New course", subjects: of("new") },
+          { title: "Old course", subjects: of("old") },
+        ]
+      : [{ title: "", subjects: detail.subjects }];
+  });
+
+  const note = (s: SubjectSummary) =>
+    `${s.lessonCount} ${s.lessonCount === 1 ? "lesson" : "lessons"}`;
 </script>
 
-<nav class="mb-2 text-sm text-slate-500">
-  <a href="/" class="hover:underline">Classes</a> /
-</nav>
-<h1 class="mb-4 text-2xl font-bold">Class {number}</h1>
+<a href="/" class="back mb-2"><Icon name="back" /> All classes</a>
+<h1 class="mb-6 text-3xl font-extrabold">Class {number}</h1>
 
 {#if error}
-  <p class="text-red-700">{error}</p>
+  <p class="text-accent">{error}</p>
 {:else if loaded && !detail}
-  <EmptyState title="Class not found"
-    >There are no lessons for class {number}.</EmptyState
-  >
-{:else if detail}
-  {#if detail.syllabi.length > 1}
-    <div class="mb-4 flex gap-2">
-      <a href="?" class={filter ? "btn-secondary" : "btn"}>All</a>
-      {#each detail.syllabi as s (s)}
-        <a href="?syllabus={s}" class={filter === s ? "btn" : "btn-secondary"}
-          >{syllabusLabel(s)}</a
-        >
-      {/each}
-    </div>
-  {/if}
-  <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-    {#each detail.subjects as s (s.slug)}
-      <a
-        href="/class/{number}/subject/{s.slug}"
-        class="card block hover:border-emerald-400"
-      >
-        <p class="text-lg font-semibold">{s.name}</p>
-        <p class="mt-1 text-sm text-slate-600">
-          {s.chapterCount} chapter{s.chapterCount === 1 ? "" : "s"} · {s.lessonCount}
-          lesson{s.lessonCount === 1 ? "" : "s"}
-        </p>
-        {#if detail.syllabi.length > 1}
-          <span class="chip mt-2 inline-block">{syllabusLabel(s.syllabus)}</span
-          >
-        {/if}
-      </a>
-    {/each}
-  </div>
+  <EmptyState title="No lessons here">
+    There are no lessons for class {number} yet.
+  </EmptyState>
+{:else}
+  {#each shelves as shelf (shelf.title)}
+    <section class="mb-10">
+      {#if shelf.title}
+        <h2 class="mb-4 text-xl font-bold">{shelf.title}</h2>
+      {/if}
+      <div class="grid grid-cols-2 gap-5 sm:grid-cols-3 md:grid-cols-4">
+        {#each shelf.subjects as s (s.slug)}
+          <BookCover
+            href="/class/{number}/subject/{s.slug}"
+            color={coverColor(s.name)}
+            title={s.name}
+            note={note(s)}
+          />
+        {/each}
+      </div>
+    </section>
+  {/each}
 {/if}

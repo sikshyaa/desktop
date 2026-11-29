@@ -5,13 +5,14 @@
     api,
     errorMessage,
     subjectHref,
-    syllabusLabel,
     type LessonProgress,
     type LessonView,
     type SubjectDetail,
   } from "$lib/api";
   import EmptyState from "$lib/components/EmptyState.svelte";
+  import Icon from "$lib/components/Icon.svelte";
   import VideoPlayer from "$lib/components/VideoPlayer.svelte";
+  import { coverColor } from "$lib/covers";
 
   const cls = $derived(Number(page.params.number));
   const slug = $derived(page.params.slug ?? "");
@@ -42,10 +43,7 @@
   );
 
   function open(l: LessonView) {
-    goto(subjectHref(cls, slug, l.id), {
-      replaceState: lessonId !== null,
-      noScroll: true,
-    });
+    goto(subjectHref(cls, slug, l.id), { replaceState: lessonId !== null });
   }
 
   function watched(id: string) {
@@ -56,97 +54,113 @@
   }
 </script>
 
-<nav class="mb-2 text-sm text-slate-500">
-  <a href="/" class="hover:underline">Classes</a> /
-  <a href="/class/{cls}" class="hover:underline">Class {cls}</a> /
-</nav>
+<a href="/class/{cls}" class="back mb-2"><Icon name="back" /> Class {cls}</a>
 
 {#if error}
-  <p class="text-red-700">{error}</p>
+  <p class="text-accent">{error}</p>
 {:else if loaded && !subject}
-  <EmptyState title="Subject not found"
-    >It may have been renamed. Try rescanning the library.</EmptyState
-  >
+  <EmptyState title="This book is missing">
+    Ask a teacher to check the lessons.
+  </EmptyState>
 {:else if subject}
-  <div class="mb-4 flex items-baseline gap-3">
-    <h1 class="text-2xl font-bold">{subject.name}</h1>
-    <span class="chip">{syllabusLabel(subject.syllabus)}</span>
-  </div>
+  <h1 class="mb-6 flex items-center gap-3 text-3xl font-extrabold">
+    <span
+      class="h-10 w-3 rounded-sm"
+      style="background-color: {coverColor(subject.name)}"
+      aria-hidden="true"
+    ></span>
+    {subject.name}
+  </h1>
 
-  <div class="grid gap-6 lg:grid-cols-[1fr_22rem]">
-    <div>
-      {#if current}
-        <VideoPlayer
-          lessonId={current.id}
-          title={current.title}
-          subtitle="Class {cls} · {subject.name}"
-          href={subjectHref(cls, slug, current.id)}
-          progress={progress[current.id]}
-          onprogress={(p) => (progress = { ...progress, [p.lessonId]: p })}
-          onended={() => next && open(next)}
-        />
-        <h2 class="mt-3 text-xl font-semibold">
-          {#if current.number}<span class="text-slate-500"
-              >{current.number}</span
-            >{/if}
-          {current.title}
-        </h2>
-        {#if current.teacher}<p class="text-sm text-slate-600">
-            {current.teacher}
-          </p>{/if}
+  {#if current}
+    <section class="mb-8">
+      <VideoPlayer
+        lessonId={current.id}
+        title={current.title}
+        subtitle="Class {cls} · {subject.name}"
+        href={subjectHref(cls, slug, current.id)}
+        progress={progress[current.id]}
+        onprogress={(p) => (progress = { ...progress, [p.lessonId]: p })}
+      />
+      <div class="mt-4 flex flex-wrap items-start gap-4">
+        <div class="min-w-0 flex-1">
+          <h2 class="text-2xl font-bold">{current.title}</h2>
+          {#if current.teacher}
+            <p class="text-ink-soft">{current.teacher}</p>
+          {/if}
+        </div>
         {#if next}
-          <button class="btn-secondary mt-3" onclick={() => open(next)}
-            >Next: {next.title}</button
-          >
+          <button class="btn" onclick={() => open(next)}>
+            Next lesson <Icon name="next" />
+          </button>
         {/if}
-      {:else}
-        <EmptyState title="Pick a lesson"
-          >Choose a lesson from the list to start watching.</EmptyState
-        >
-      {/if}
-    </div>
+      </div>
+    </section>
+  {/if}
 
-    <aside class="space-y-4">
-      {#each subject.chapters as ch (`${ch.number}-${ch.title}`)}
-        <section class="card p-0">
-          <h3 class="border-b border-slate-100 px-4 py-2 text-sm font-semibold">
-            Chapter {ch.number}{ch.title ? `: ${ch.title}` : ""}
-          </h3>
-          <ul>
-            {#each ch.lessons as l (l.id)}
-              {@const w = watched(l.id)}
-              <li>
-                <button
-                  class="flex w-full items-start gap-3 px-4 py-2 text-left text-sm hover:bg-slate-50 {l.id ===
-                  lessonId
-                    ? 'bg-emerald-50'
-                    : ''}"
-                  onclick={() => open(l)}
+  <div class="space-y-6">
+    {#each subject.chapters as ch (`${ch.number}-${ch.title}`)}
+      <section class="notebook">
+        <h2
+          class="-ml-[4.5rem] border-b-2 border-rule py-3 pr-4 pl-[4.5rem] text-lg font-bold"
+        >
+          <span class="absolute left-0 w-14 text-center text-ink-soft"
+            >{ch.number}</span
+          >
+          {ch.title || `Chapter ${ch.number}`}
+        </h2>
+        <ul class="ruled">
+          {#each ch.lessons as l (l.id)}
+            {@const w = watched(l.id)}
+            {@const playing = l.id === lessonId}
+            <li class="relative">
+              <button
+                class="flex min-h-16 w-full items-center gap-4 py-2 pr-4 text-left hover:bg-paper {playing
+                  ? 'bg-paper'
+                  : ''}"
+                onclick={() => open(l)}
+                aria-current={playing ? "true" : undefined}
+              >
+                <span
+                  class="absolute left-0 w-14 text-center text-sm font-semibold text-ink-soft tabular-nums"
+                  >{l.number}</span
                 >
-                  <span class="w-10 shrink-0 text-slate-500">{l.number}</span>
-                  <span class="flex-1">
-                    <span class="block">{l.title}</span>
-                    {#if l.teacher}<span class="block text-xs text-slate-500"
-                        >{l.teacher}</span
-                      >{/if}
-                    {#if w > 0}
-                      <span class="mt-1 block h-1 rounded bg-slate-100">
-                        <span
-                          class="block h-1 rounded bg-emerald-600"
-                          style="width: {w * 100}%"
-                        ></span>
-                      </span>
-                    {/if}
-                  </span>
-                  {#if w === 1}<span class="text-emerald-700" title="Watched"
-                      >✓</span
-                    >{/if}
-                </button>
-              </li>
-            {/each}
-          </ul>
-        </section>
-      {/each}
-    </aside>
+                <span
+                  class="grid size-11 shrink-0 place-items-center rounded-full {w ===
+                  1
+                    ? 'bg-done text-paper'
+                    : playing
+                      ? 'bg-accent text-accent-ink'
+                      : 'border-2 border-accent text-accent'}"
+                >
+                  <Icon name={w === 1 ? "check" : "play"} size={20} />
+                </span>
+                <span class="min-w-0 flex-1">
+                  <span class="block text-lg leading-snug font-semibold"
+                    >{l.title}</span
+                  >
+                  {#if l.teacher}
+                    <span class="block text-sm text-ink-soft">{l.teacher}</span>
+                  {/if}
+                  {#if w > 0 && w < 1}
+                    <span
+                      class="mt-1 block h-1.5 w-32 overflow-hidden rounded-full bg-rule"
+                    >
+                      <span
+                        class="block h-full bg-accent"
+                        style="width: {w * 100}%"
+                      ></span>
+                    </span>
+                  {/if}
+                </span>
+                {#if w === 1}<span class="text-sm font-semibold text-done"
+                    >Watched</span
+                  >{/if}
+              </button>
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/each}
   </div>
 {/if}

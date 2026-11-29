@@ -1,5 +1,7 @@
 <script lang="ts">
   import { api, errorMessage, type Issue, type LibraryStatus } from "$lib/api";
+  import Icon from "$lib/components/Icon.svelte";
+  import TeacherNav from "$lib/components/TeacherNav.svelte";
 
   let status = $state<LibraryStatus | null>(null);
   let scanning = $state(false);
@@ -32,68 +34,73 @@
   }
 </script>
 
-<div class="mb-4 flex items-center gap-4">
-  <h1 class="text-2xl font-bold">Library</h1>
+<TeacherNav />
+
+<div class="mb-2 flex flex-wrap items-center gap-4">
+  <h1 class="text-3xl font-extrabold">Library</h1>
   <button class="btn ml-auto" onclick={rescan} disabled={scanning}>
-    {scanning ? "Scanning…" : "Rescan"}
+    <Icon name="refresh" />
+    {scanning ? "Looking…" : "Look for new videos"}
   </button>
 </div>
 
 {#if error}
-  <p class="mb-4 text-red-700">{error}</p>
+  <p class="mb-4 text-accent">{error}</p>
 {/if}
 
 {#if status}
-  <p class="mb-4 text-sm text-slate-600">
-    {status.lessonCount} lessons in {status.classCount} classes · scanned {new Date(
+  <p class="mb-6 text-ink-soft">
+    {status.lessonCount} lessons in {status.classCount} classes · checked {new Date(
       status.scannedAt,
-    ).toLocaleString()} in {status.scanMillis} ms
+    ).toLocaleString()}
   </p>
 
-  <h2 class="mb-2 text-lg font-semibold">Sources</h2>
+  <h2 class="mb-3 text-xl font-bold">Video folders</h2>
   {#if status.sources.length === 0}
-    <p class="mb-6 text-sm text-slate-600">
-      No sources yet. <a class="text-emerald-700 underline" href="/sources/edit"
+    <p class="mb-8 text-ink-soft">
+      No folders yet.
+      <a class="font-semibold text-accent underline" href="/sources/edit"
         >Add one</a
       >.
     </p>
   {:else}
-    <ul class="card mb-6 divide-y divide-slate-100 p-0">
+    <ul class="sheet ruled mb-8">
       {#each status.sources as s (s.id)}
-        <li class="flex items-center gap-4 px-4 py-3">
-          <div class="flex-1">
+        <li class="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-3">
+          <div class="min-w-0 flex-1">
             <a
-              class="font-medium hover:underline"
+              class="font-semibold hover:underline"
               href="/sources/edit?id={s.id}">{s.name}</a
             >
-            <p class="text-xs break-all text-slate-500">{s.path}</p>
+            <p class="font-mono text-xs break-all text-ink-soft">{s.path}</p>
           </div>
           {#if s.error}
-            <span class="text-sm text-red-700">{s.error}</span>
+            <span class="text-sm font-semibold text-accent">{s.error}</span>
           {:else if !s.exists}
-            <span class="text-sm text-amber-700"
-              >Folder not found (drive not connected?)</span
+            <span class="text-sm font-semibold text-warn"
+              >Folder not found — is the drive plugged in?</span
             >
           {:else}
-            <span class="text-sm text-slate-600">{s.lessonCount} lessons</span>
+            <span class="text-ink-soft">{s.lessonCount} lessons</span>
           {/if}
         </li>
       {/each}
     </ul>
   {/if}
 
-  {#each [{ title: "Skipped files", hint: "These videos do not match their source's pattern and will not appear in the app.", issues: status.skipped, tone: "text-red-700" }, { title: "Warnings", hint: "These videos appear in the app, but their names look like mistakes.", issues: status.warnings, tone: "text-amber-700" }] as group (group.title)}
-    <h2 class="mb-1 text-lg font-semibold">
+  {#each [{ title: "Not shown", hint: "These videos do not match their folder's naming pattern, so students cannot see them.", issues: status.skipped, tone: "text-accent" }, { title: "Check these names", hint: "These videos are shown, but their names look like mistakes.", issues: status.warnings, tone: "text-warn" }] as group (group.title)}
+    <h2 class="mb-1 flex items-center gap-2 text-xl font-bold">
+      {#if group.issues.length}<Icon name="warning" class={group.tone} />{/if}
       {group.title} ({group.issues.length})
     </h2>
-    <p class="mb-2 text-sm text-slate-600">{group.hint}</p>
+    <p class="mb-3 text-ink-soft">{group.hint}</p>
     {#if group.issues.length}
       {#each bySource(group.issues) as [source, issues] (source)}
-        <div class="card mb-4 p-0">
-          <h3 class="border-b border-slate-100 px-4 py-2 text-sm font-semibold">
+        <div class="sheet mb-6">
+          <h3 class="border-b border-line px-4 py-2 text-sm font-bold">
             {source}
           </h3>
-          <ul class="divide-y divide-slate-100">
+          <ul class="ruled">
             {#each issues as i, n (n)}
               <li class="px-4 py-2 text-sm">
                 <p class="font-mono break-all">{i.path}</p>
@@ -104,7 +111,7 @@
         </div>
       {/each}
     {:else}
-      <p class="mb-6 text-sm text-slate-500">None.</p>
+      <p class="mb-8 text-ink-soft">Nothing to fix.</p>
     {/if}
   {/each}
 {/if}
