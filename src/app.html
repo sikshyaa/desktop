@@ -5,6 +5,17 @@
     <link rel="icon" href="%sveltekit.assets%/favicon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Sikshyaa</title>
+    <script>
+      // Apply the theme before first paint (see src/lib/theme.svelte.ts).
+      (function () {
+        var c = localStorage.getItem("sikshyaa.theme");
+        var dark =
+          c === "dark" ||
+          (c !== "light" &&
+            window.matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+      })();
+    </script>
     %sveltekit.head%
   </head>
   <body data-sveltekit-preload-data="hover">

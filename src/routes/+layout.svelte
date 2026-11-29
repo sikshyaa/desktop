@@ -1,63 +1,53 @@
 <script lang="ts">
   import "./layout.css";
-  import { goto } from "$app/navigation";
   import { page } from "$app/state";
+  import Icon from "$lib/components/Icon.svelte";
+  import { theme } from "$lib/theme.svelte";
 
   const { children } = $props();
 
-  let query = $state("");
+  $effect(() => theme.init());
 
-  const links = [
-    { href: "/", label: "Classes" },
-    { href: "/teachers", label: "Teachers" },
-    { href: "/library", label: "Library" },
-    { href: "/sources", label: "Sources" },
-  ];
-
-  function isActive(href: string) {
-    const path = page.url.pathname;
-    return href === "/"
-      ? path === "/" || path.startsWith("/class")
-      : path.startsWith(href);
-  }
-
-  function submit(e: SubmitEvent) {
-    e.preventDefault();
-    const q = query.trim();
-    if (q) goto(`/search?q=${encodeURIComponent(q)}`);
-  }
+  const inTeacherArea = $derived(
+    ["/teacher", "/library", "/sources"].some((p) =>
+      page.url.pathname.startsWith(p),
+    ),
+  );
 </script>
 
-<header
-  class="sticky top-0 z-10 border-b border-slate-200 bg-white/90 backdrop-blur"
->
-  <nav class="mx-auto flex max-w-6xl items-center gap-6 px-4 py-3">
-    <a href="/" class="text-lg font-bold text-emerald-800">Sikshyaa</a>
-    <ul class="flex gap-1">
-      {#each links as link (link.href)}
-        <li>
-          <a
-            href={link.href}
-            class="rounded-md px-3 py-1.5 text-sm font-medium {isActive(
-              link.href,
-            )
-              ? 'bg-emerald-50 text-emerald-800'
-              : 'text-slate-600 hover:bg-slate-100'}">{link.label}</a
-          >
-        </li>
-      {/each}
-    </ul>
-    <form class="ml-auto" onsubmit={submit} role="search">
-      <input
-        type="search"
-        bind:value={query}
-        placeholder="Search lessons, teachers, class 8…"
-        class="w-72 rounded-lg border-slate-300 text-sm"
-      />
-    </form>
+<header class="border-b border-line bg-sheet">
+  <nav class="mx-auto flex max-w-5xl items-center gap-2 px-4 py-2">
+    <a
+      href="/"
+      class="mr-auto flex min-h-12 items-center gap-2 rounded-md pr-3 font-display text-xl font-extrabold"
+    >
+      <span
+        class="grid size-9 place-items-center rounded-sm bg-accent text-accent-ink"
+      >
+        <Icon name="book" size={20} />
+      </span>
+      Sikshyaa
+    </a>
+    <a href="/" class="btn-quiet border-transparent">
+      <Icon name="home" /> Home
+    </a>
+    <a href="/search" class="btn-quiet border-transparent">
+      <Icon name="search" /> Search
+    </a>
   </nav>
 </header>
 
-<main class="mx-auto max-w-6xl px-4 py-6">
+<main class="mx-auto max-w-5xl px-4 py-6">
   {@render children()}
 </main>
+
+{#if !inTeacherArea}
+  <footer class="mx-auto max-w-5xl px-4 pt-6 pb-8 text-right">
+    <a
+      href="/teacher"
+      class="inline-flex items-center gap-1.5 text-sm text-ink-soft hover:text-ink"
+    >
+      <Icon name="gear" size={16} /> For teachers
+    </a>
+  </footer>
+{/if}

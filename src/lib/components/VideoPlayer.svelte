@@ -82,7 +82,7 @@
   }
 </script>
 
-<div class="overflow-hidden rounded-xl bg-black">
+<div class="overflow-hidden rounded-md border border-line bg-black">
   {#key lessonId}
     <!-- svelte-ignore a11y_media_has_caption (lesson videos ship without caption files) -->
     <video
@@ -103,7 +103,7 @@
   {/key}
 </div>
 {#if failed}
-  <p class="mt-2 text-sm text-red-700">
+  <p class="mt-2 text-accent">
     This video could not be played. Check that the drive is connected and that
     the file is an H.264 MP4, then rescan the library.
   </p>
