@@ -97,3 +97,19 @@ jobs:
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
+
+      - name: Build and attach the sikshyaa-check CLI
+        shell: bash
+        working-directory: src-tauri
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cargo build --release -p sikshyaa-cli
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp target/release/sikshyaa-check.exe sikshyaa-check-windows-x86_64.exe
+            ASSET=sikshyaa-check-windows-x86_64.exe
+          else
+            cp target/release/sikshyaa-check sikshyaa-check-linux-x86_64
+            ASSET=sikshyaa-check-linux-x86_64
+          fi
+          gh release upload "${{ needs.tag.outputs.new_tag }}" "$ASSET" --clobber

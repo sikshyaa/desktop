@@ -1,0 +1,12 @@
+[package]
+name = "sikshyaa-cli"
+version = "0.1.0"
+edition = "2024"
+description = "Checks that a video folder is named the way a Sikshyaa pattern expects"
+
+[[bin]]
+name = "sikshyaa-check"
+path = "src/main.rs"
+
+[dependencies]
+sikshyaa_core = { path = "../core" }

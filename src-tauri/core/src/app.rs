@@ -1,331 +1,495 @@
+//! The application façade: sources and watch progress persisted in
+//! SurrealDB, and the library index rebuilt from the sources.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+
+use serde::Serialize;
 use surrealdb::{
     Surreal,
     engine::local::{Db, Mem, SurrealKv},
-    types::RecordId,
+    types::{RecordId, RecordIdKey, SurrealValue},
 };
 
-use std::path::Path;
-
-use crate::{
-    error::SikshyaaError,
-    models::{
-        source::{self, Source},
-        video::Video,
-    },
+use crate::catalog::{Entry, Syllabus};
+use crate::error::SikshyaaError;
+use crate::library::views::{
+    ClassDetail, ClassSummary, LessonContext, LibraryStatus, SearchResults, SubjectDetail,
 };
+use crate::library::{self, Index, Issue, ScanSource, Teacher};
+use crate::media::{self, MediaResponse};
+use crate::models::source::{self, NewSource, Source, SourceRecord};
+use crate::pattern::presets::{self, Preset};
+use crate::pattern::{Pattern, PatternError, Rejection};
+use crate::progress::{self, LessonProgress, ProgressUpdate};
+
+const PROGRESS_TABLENAME: &str = "progress";
 
 pub struct SikshyaaApp {
-    db: surrealdb::Surreal<Db>,
+    db: Surreal<Db>,
+    index: RwLock<Arc<Index>>,
+    progress_limit: usize,
+}
+
+/// What a pattern reads, for the editor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatternInfo {
+    pub extensions: Vec<String>,
+    pub templates: Vec<String>,
+}
+
+/// The result of running a pattern on one file name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileNameTest {
+    pub entry: Option<Entry>,
+    /// Why the name was not read, when it was not.
+    pub message: Option<String>,
+}
+
+/// One lesson found by a preview scan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewRow {
+    pub path: String,
+    pub class: u32,
+    pub subject: String,
+    pub syllabus: Syllabus,
+    pub chapter: u32,
+    pub chapter_title: String,
+    pub lesson: String,
+    pub lesson_title: String,
+    pub teacher: String,
+}
+
+/// What a source would contain, without saving it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Preview {
+    pub lesson_count: usize,
+    pub class_count: usize,
+    pub lessons: Vec<PreviewRow>,
+    pub skipped: Vec<Issue>,
+    pub warnings: Vec<Issue>,
+}
+
+#[derive(Debug, Clone, SurrealValue)]
+struct ProgressRecord {
+    id: Option<RecordId>,
+    position: f64,
+    duration: f64,
+    completed: bool,
+    updated_at: i64,
+    title: String,
+    subtitle: String,
+    href: String,
+}
+
+impl ProgressRecord {
+    fn from_progress(p: &LessonProgress) -> Self {
+        ProgressRecord {
+            id: Some(RecordId::new(PROGRESS_TABLENAME, p.lesson_id.as_str())),
+            position: p.position,
+            duration: p.duration,
+            completed: p.completed,
+            updated_at: p.updated_at as i64,
+            title: p.title.clone(),
+            subtitle: p.subtitle.clone(),
+            href: p.href.clone(),
+        }
+    }
+
+    fn into_progress(self) -> LessonProgress {
+        LessonProgress {
+            lesson_id: self
+                .id
+                .map(|id| source::key_string(&id.key))
+                .unwrap_or_default(),
+            position: self.position,
+            duration: self.duration,
+            completed: self.completed,
+            updated_at: self.updated_at.max(0) as u64,
+            title: self.title,
+            subtitle: self.subtitle,
+            href: self.href,
+        }
+    }
 }
 
 impl SikshyaaApp {
     pub async fn with_file_surreal(path: impl AsRef<Path>) -> Result<Self, SikshyaaError> {
         let db = Surreal::new::<SurrealKv>(path.as_ref()).await?;
-        db.use_ns("sikshyaa").use_db("main").await?;
-        Ok(Self { db })
+        Self::init(db).await
     }
 
     pub async fn with_memory_surreal() -> Result<Self, SikshyaaError> {
         let db = Surreal::new::<Mem>(()).await?;
-        db.use_ns("sikshyaa").use_db("main").await?;
-        Ok(Self { db })
+        Self::init(db).await
     }
 
-    // video methods
-    pub async fn create_video(&self, video: Video) -> Result<Video, SikshyaaError> {
-        tracing::debug!(subject = %video.subject, topic = %video.topic, "creating video");
-        let created: Option<Video> = self.db.create("video").content(video).await?;
-        let created = created.ok_or(SikshyaaError::VideoNotCreated)?;
-        tracing::info!(subject = %created.subject, topic = %created.topic, "video created");
+    async fn init(db: Surreal<Db>) -> Result<Self, SikshyaaError> {
+        db.use_ns("sikshyaa").use_db("main").await?;
+        db.query(
+            "DEFINE TABLE IF NOT EXISTS source SCHEMALESS; \
+             DEFINE TABLE IF NOT EXISTS progress SCHEMALESS;",
+        )
+        .await?
+        .check()?;
+        Ok(Self {
+            db,
+            index: RwLock::new(Arc::new(Index::default())),
+            progress_limit: progress::MAX_ENTRIES,
+        })
+    }
+
+    /// Changes how many lessons' progress is kept (default
+    /// [`progress::MAX_ENTRIES`]).
+    pub fn with_progress_limit(mut self, limit: usize) -> Self {
+        self.progress_limit = limit.max(1);
+        self
+    }
+
+    // ------------------------------------------------------------ sources
+
+    /// Checks a source before saving it, returning it with a trimmed name.
+    pub fn validate_source(source: NewSource) -> Result<NewSource, SikshyaaError> {
+        let name = source.name.trim().to_string();
+        if name.is_empty() {
+            return Err(SikshyaaError::MissingName);
+        }
+        if !Path::new(&source.path).is_dir() {
+            tracing::error!(path = %source.path, "source folder does not exist");
+            return Err(SikshyaaError::InvalidVideoDirectory);
+        }
+        Pattern::compile(&source.pattern)?;
+        Ok(NewSource { name, ..source })
+    }
+
+    pub async fn create_source(&self, source: NewSource) -> Result<Source, SikshyaaError> {
+        let source = Self::validate_source(source)?;
+        tracing::debug!(name = %source.name, path = %source.path, "creating source");
+        let id = RecordId::new(source::SOURCE_TABLENAME, RecordIdKey::ulid());
+        let mut record = SourceRecord::from_new(source);
+        record.id = Some(id.clone());
+        let created: Option<SourceRecord> = self.db.create(id).content(record).await?;
+        let created = created.ok_or(SikshyaaError::SourceNotSaved)?.into_source();
+        tracing::info!(id = %created.id, "source created");
+        self.rescan().await?;
         Ok(created)
     }
 
-    //source methods
-    //
-    //
-    pub async fn create_source(&self, source: Source) -> Result<Source, SikshyaaError> {
-        tracing::debug!(path = %source.path ,pattern = %source.pattern, "creating source");
-
-        // is the pattern valid AND does the path provided in the pattern exist?
-        let path = Path::new(&source.path);
-
-        if !path.is_dir() {
-            tracing::error!(path = %source.path, "path does not exist");
-            return Err(SikshyaaError::InvalidVideoDirectory);
-        }
-
-        let created_source: Option<Source> = self.db.create("source").content(source).await?;
-        let created_source = created_source.ok_or(SikshyaaError::SourceNotCreated)?;
-        Ok(created_source)
+    pub async fn edit_source(&self, id: &str, source: NewSource) -> Result<Source, SikshyaaError> {
+        let source = Self::validate_source(source)?;
+        self.get_source(id).await?;
+        let mut record = SourceRecord::from_new(source);
+        record.id = Some(source::record_id(id));
+        let updated: Option<SourceRecord> = self
+            .db
+            .update(source::record_id(id))
+            .content(record)
+            .await?;
+        let updated = updated.ok_or(SikshyaaError::SourceNotSaved)?.into_source();
+        self.rescan().await?;
+        Ok(updated)
     }
 
-    pub async fn edit_source(
+    pub async fn delete_source(&self, id: &str) -> Result<(), SikshyaaError> {
+        let deleted: Option<SourceRecord> = self.db.delete(source::record_id(id)).await?;
+        deleted.ok_or(SikshyaaError::SourceNotFound)?;
+        self.rescan().await?;
+        Ok(())
+    }
+
+    /// Every source, oldest first.
+    pub async fn list_sources(&self) -> Result<Vec<Source>, SikshyaaError> {
+        let mut result = self
+            .db
+            .query("SELECT * FROM type::table($table) ORDER BY id ASC")
+            .bind(("table", source::SOURCE_TABLENAME))
+            .await?;
+        let records: Vec<SourceRecord> = result.take(0)?;
+        Ok(records.into_iter().map(SourceRecord::into_source).collect())
+    }
+
+    pub async fn get_source(&self, id: &str) -> Result<Source, SikshyaaError> {
+        let record: Option<SourceRecord> = self.db.select(source::record_id(id)).await?;
+        Ok(record.ok_or(SikshyaaError::SourceNotFound)?.into_source())
+    }
+
+    /// On first run, adds `folder` as a source read with the DLC preset.
+    /// Does nothing when sources exist or the folder is missing.
+    pub async fn seed_default_source(
         &self,
-        source_id: RecordId,
-        source: Source,
-    ) -> Result<Source, SikshyaaError> {
-        let path = Path::new(&source.path);
-
-        if !path.is_dir() {
-            tracing::error!(path = %source.path, "path does not exist");
-            return Err(SikshyaaError::InvalidVideoDirectory);
+        folder: &Path,
+    ) -> Result<Option<Source>, SikshyaaError> {
+        if !self.list_sources().await?.is_empty() || !folder.is_dir() {
+            return Ok(None);
         }
-
-        let updated_source: Option<Source> = self.db.update(source_id).content(source).await?;
-        let updated_source = updated_source.ok_or(SikshyaaError::SourceNotCreated)?;
-
-        Ok(updated_source)
+        tracing::info!(path = ?folder, "seeding the default DLC source");
+        let source = NewSource::new("DLC", folder.display().to_string(), presets::DLC.pattern);
+        Ok(Some(self.create_source(source).await?))
     }
 
-    pub async fn delete_source(&self, source_id: RecordId) -> Result<(), SikshyaaError> {
-        let deleted: Option<Source> = self.db.delete(source_id).await?;
+    // ------------------------------------------------------------ patterns
 
-        if deleted.is_none() {
-            return Err(SikshyaaError::SourceNotCreated);
+    pub fn presets() -> &'static [Preset] {
+        &presets::ALL
+    }
+
+    pub fn check_pattern(pattern: &str) -> Result<PatternInfo, PatternError> {
+        let p = Pattern::compile(pattern)?;
+        Ok(PatternInfo {
+            extensions: p.extensions().to_vec(),
+            templates: p.templates().into_iter().map(String::from).collect(),
+        })
+    }
+
+    pub fn test_file_name(pattern: &str, file_name: &str) -> Result<FileNameTest, PatternError> {
+        let p = Pattern::compile(pattern)?;
+        Ok(match p.parse(file_name) {
+            Ok(entry) => FileNameTest {
+                entry: Some(entry),
+                message: None,
+            },
+            Err(Rejection::NotVideo) => FileNameTest {
+                entry: None,
+                message: Some(format!(
+                    "the pattern only reads files ending in: {}",
+                    p.extensions().join(", ")
+                )),
+            },
+            Err(Rejection::Skipped(m)) => FileNameTest {
+                entry: None,
+                message: Some(m),
+            },
+        })
+    }
+
+    /// Scans a folder with a pattern without saving anything, so a pattern
+    /// can be tried against real files. At most `limit` lessons are listed.
+    pub fn preview_source(
+        path: &str,
+        pattern: &str,
+        limit: usize,
+    ) -> Result<Preview, SikshyaaError> {
+        Pattern::compile(pattern)?;
+        if !Path::new(path).is_dir() {
+            return Err(SikshyaaError::InvalidVideoDirectory);
+        }
+        let index = library::build(&[ScanSource {
+            id: "preview".into(),
+            name: "preview".into(),
+            path: PathBuf::from(path),
+            pattern: pattern.into(),
+        }]);
+        let mut lessons = Vec::new();
+        for c in &index.classes {
+            for s in &c.subjects {
+                for ch in &s.chapters {
+                    for l in &ch.lessons {
+                        lessons.push(PreviewRow {
+                            path: l.path.clone(),
+                            class: c.number,
+                            subject: s.name.clone(),
+                            syllabus: s.syllabus,
+                            chapter: ch.number,
+                            chapter_title: ch.title.clone(),
+                            lesson: l.number.clone(),
+                            lesson_title: l.title.clone(),
+                            teacher: l.teacher.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        lessons.truncate(limit);
+        Ok(Preview {
+            lesson_count: index.lesson_count(),
+            class_count: index.classes.len(),
+            lessons,
+            skipped: index.skipped,
+            warnings: index.warnings,
+        })
+    }
+
+    // ------------------------------------------------------------ library
+
+    /// Rebuilds the library from every source and swaps it in.
+    pub async fn rescan(&self) -> Result<LibraryStatus, SikshyaaError> {
+        let sources: Vec<ScanSource> = self
+            .list_sources()
+            .await?
+            .into_iter()
+            .map(|s| ScanSource {
+                id: s.id,
+                name: s.name,
+                path: PathBuf::from(s.path),
+                pattern: s.pattern,
+            })
+            .collect();
+        let index = Arc::new(library::build(&sources));
+        tracing::info!(
+            lessons = index.lesson_count(),
+            skipped = index.skipped.len(),
+            millis = index.scan_millis,
+            "library scanned"
+        );
+        let status = index.status();
+        *self.index.write().unwrap_or_else(|e| e.into_inner()) = index;
+        Ok(status)
+    }
+
+    /// The current library snapshot.
+    pub fn index(&self) -> Arc<Index> {
+        self.index.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn library_status(&self) -> LibraryStatus {
+        self.index().status()
+    }
+
+    pub fn classes(&self) -> Vec<ClassSummary> {
+        self.index().class_summaries()
+    }
+
+    /// A class, optionally filtered to `"old"` or `"new"` syllabus. An
+    /// unknown syllabus filter shows every subject.
+    pub fn class(&self, number: u32, syllabus: Option<&str>) -> Option<ClassDetail> {
+        self.index()
+            .class_detail(number, syllabus.and_then(Syllabus::from_param))
+    }
+
+    pub fn subject(&self, class: u32, slug: &str) -> Option<SubjectDetail> {
+        self.index().subject_detail(class, slug)
+    }
+
+    pub fn lesson(&self, id: &str) -> Option<LessonContext> {
+        self.index().lesson_context(id)
+    }
+
+    pub fn teachers(&self) -> Vec<Teacher> {
+        self.index().teacher_list().to_vec()
+    }
+
+    pub fn search(&self, query: &str, limit: usize) -> SearchResults {
+        self.index().search_results(query, limit)
+    }
+
+    /// Serves a lesson's video (with HTTP range support).
+    pub fn serve_media(&self, lesson_id: &str, range: Option<&str>) -> MediaResponse {
+        let index = self.index();
+        media::serve(index.lesson_file(lesson_id), range)
+    }
+
+    // ------------------------------------------------------------ progress
+
+    pub async fn record_progress(
+        &self,
+        lesson_id: &str,
+        update: ProgressUpdate,
+    ) -> Result<LessonProgress, SikshyaaError> {
+        self.save_progress(lesson_id, &update, library::now_millis(), false)
+            .await
+    }
+
+    /// Marks a lesson as watched (e.g. when the video ends).
+    pub async fn complete_lesson(
+        &self,
+        lesson_id: &str,
+        update: ProgressUpdate,
+    ) -> Result<LessonProgress, SikshyaaError> {
+        self.save_progress(lesson_id, &update, library::now_millis(), true)
+            .await
+    }
+
+    /// Records progress at a given time (milliseconds since the epoch).
+    pub async fn save_progress(
+        &self,
+        lesson_id: &str,
+        update: &ProgressUpdate,
+        now: u64,
+        mark_complete: bool,
+    ) -> Result<LessonProgress, SikshyaaError> {
+        if self.index().locate(lesson_id).is_none() {
+            return Err(SikshyaaError::LessonNotFound);
+        }
+        let previous = self.get_progress(lesson_id).await?;
+        let next = progress::apply(previous.as_ref(), lesson_id, update, now, mark_complete)
+            .ok_or(SikshyaaError::ProgressNotSaved)?;
+        let saved: Option<ProgressRecord> = self
+            .db
+            .upsert(RecordId::new(PROGRESS_TABLENAME, lesson_id))
+            .content(ProgressRecord::from_progress(&next))
+            .await?;
+        let saved = saved.ok_or(SikshyaaError::ProgressNotSaved)?;
+        self.prune_progress().await?;
+        Ok(saved.into_progress())
+    }
+
+    async fn prune_progress(&self) -> Result<(), SikshyaaError> {
+        let all = self.all_progress().await?;
+        for p in all.into_iter().skip(self.progress_limit) {
+            self.clear_progress(&p.lesson_id).await?;
         }
         Ok(())
     }
 
-    pub async fn get_sources(&self) -> Result<Vec<Source>, SikshyaaError> {
-        let mut result = self
+    pub async fn get_progress(
+        &self,
+        lesson_id: &str,
+    ) -> Result<Option<LessonProgress>, SikshyaaError> {
+        let record: Option<ProgressRecord> = self
             .db
-            .query("SELECT * from type::table($table) ORDER BY id DESC")
-            .bind(("table", source::SOURCE_TABLENAME))
+            .select(RecordId::new(PROGRESS_TABLENAME, lesson_id))
             .await?;
-
-        let sources: Vec<Source> = result.take(0)?;
-
-        Ok(sources)
+        Ok(record.map(ProgressRecord::into_progress))
     }
 
-    pub async fn get_source_by_id(&self, source_id: RecordId) -> Result<Source, SikshyaaError> {
-        let result: Option<Source> = self.db.select(source_id).await?;
-        result.ok_or(SikshyaaError::SourceNotCreated)
+    /// Every saved progress entry, most recent first.
+    pub async fn all_progress(&self) -> Result<Vec<LessonProgress>, SikshyaaError> {
+        let mut result = self
+            .db
+            .query("SELECT * FROM type::table($table) ORDER BY updated_at DESC")
+            .bind(("table", PROGRESS_TABLENAME))
+            .await?;
+        let records: Vec<ProgressRecord> = result.take(0)?;
+        Ok(records
+            .into_iter()
+            .map(ProgressRecord::into_progress)
+            .collect())
+    }
+
+    /// Progress keyed by lesson id, for marking lessons as watched.
+    pub async fn progress_map(&self) -> Result<HashMap<String, LessonProgress>, SikshyaaError> {
+        Ok(self
+            .all_progress()
+            .await?
+            .into_iter()
+            .map(|p| (p.lesson_id.clone(), p))
+            .collect())
+    }
+
+    /// Lessons started but not finished, most recent first.
+    pub async fn continue_watching(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<LessonProgress>, SikshyaaError> {
+        Ok(progress::continue_watching(
+            self.all_progress().await?,
+            limit,
+        ))
+    }
+
+    pub async fn clear_progress(&self, lesson_id: &str) -> Result<(), SikshyaaError> {
+        let _: Option<ProgressRecord> = self
+            .db
+            .delete(RecordId::new(PROGRESS_TABLENAME, lesson_id))
+            .await?;
+        Ok(())
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::models::source;
-    use std::env;
-
-    #[tokio::test]
-    async fn create_video_persists_and_returns_video() -> Result<(), SikshyaaError> {
-        let app = SikshyaaApp::with_memory_surreal().await?;
-        let video = Video::new("10", "Science", "Light", "Reflection")
-            .with_teacher_name("Ada")
-            .with_source("https://example.com/light");
-
-        let created = app.create_video(video).await?;
-
-        assert_eq!(created.grade, "10");
-        assert_eq!(created.subject, "Science");
-        assert_eq!(created.topic, "Light");
-        assert_eq!(created.sub_topic, "Reflection");
-        assert_eq!(created.teacher_name.as_deref(), Some("Ada"));
-        assert_eq!(created.source.as_deref(), Some("https://example.com/light"));
-
-        Ok(())
-    }
-    #[tokio::test]
-    async fn create_source_persists_and_returns_source() -> Result<(), SikshyaaError> {
-        let app = SikshyaaApp::with_memory_surreal().await?;
-
-        let path = env::current_dir()
-            .unwrap_or("C:\\".into())
-            .display()
-            .to_string();
-
-        let pattern = "{{teacherName}}/{{grade}}/{{subject}}/{{topic}}/{{subTopic}}/{{grade?}}.mp4";
-
-        let source = Source::new(path.to_string(), pattern.to_string());
-
-        let created = app.create_source(source).await?;
-
-        assert_eq!(created.path(), path);
-        assert_eq!(created.pattern(), pattern);
-
-        Ok(())
-    }
-    #[tokio::test]
-    async fn edit_source_fails_on_invalid_directory() -> Result<(), SikshyaaError> {
-        let app = SikshyaaApp::with_memory_surreal().await?;
-
-        let path = env::current_dir()
-            .unwrap_or("C:\\".into())
-            .display()
-            .to_string();
-
-        let src = app
-            .create_source(Source {
-                id: Some(RecordId::new(source::SOURCE_TABLENAME, "random-id")),
-                path,
-                pattern:
-                    "{{teacherName}}/{{grade}}/{{subject}}/{{topic}}/{{subTopic}}/{{grade?}}.mp4"
-                        .to_string(),
-            })
-            .await;
-
-        assert!(src.is_ok());
-
-        let src = src.unwrap();
-
-        let edit_source_result = app
-            .edit_source(
-                src.id.unwrap(),
-                Source {
-                    id: None,
-                    path: "/path/that/does/not/exist/9999".to_string(),
-                    pattern: "".to_string(),
-                },
-            )
-            .await;
-
-        assert!(edit_source_result.is_err());
-        assert!(matches!(
-            edit_source_result,
-            Err(SikshyaaError::InvalidVideoDirectory)
-        ));
-
-        Ok(())
-    }
-    #[tokio::test]
-    async fn edit_source_success() -> Result<(), SikshyaaError> {
-        let app = SikshyaaApp::with_memory_surreal().await?;
-
-        let initial_path = ".".to_string();
-        let record_id = RecordId::new(source::SOURCE_TABLENAME, "test-id-123");
-        let pattern = "{{teacherName}}/{{grade}}/{{subject}}/{{topic}}/{{subTopic}}/{{grade?}}.mp4";
-
-        let src = app
-            .create_source(Source {
-                id: Some(record_id),
-                path: initial_path,
-                pattern: pattern.into(),
-            })
-            .await?;
-
-        let updated_path_buf = std::env::current_dir().unwrap().join("test_temp_dir_edit");
-        tokio::fs::create_dir_all(&updated_path_buf).await.ok();
-
-        let updated_path = updated_path_buf.to_string_lossy().into_owned();
-        let updated_pattern = pattern.to_string();
-        let result = app
-            .edit_source(
-                src.id.clone().unwrap(),
-                Source {
-                    id: None,
-                    path: updated_path.clone(),
-                    pattern: updated_pattern.clone(),
-                },
-            )
-            .await;
-
-        let _ = tokio::fs::remove_dir(&updated_path_buf).await;
-
-        let updated_source = result?;
-        assert_eq!(updated_source.id, src.id);
-        assert_eq!(updated_source.path, updated_path);
-        assert_eq!(updated_source.pattern, updated_pattern);
-
-        Ok(())
-    }
-    #[tokio::test]
-    async fn create_and_delete_source_success() -> Result<(), SikshyaaError> {
-        let app = SikshyaaApp::with_memory_surreal().await?;
-
-        let record_id = RecordId::new(source::SOURCE_TABLENAME, "test-delete-id");
-        let created_source = app
-            .create_source(Source {
-                id: Some(record_id.clone()),
-                path: ".".to_string(),
-                pattern: "{{teacherName}}/{{grade}}/{{subject}}.mp4".to_string(),
-            })
-            .await?;
-
-        let source_id = created_source.id.expect("Source ID should be populated");
-
-        app.delete_source(source_id.clone()).await?;
-
-        let deleted_record: Option<Source> = app.db.select(source_id.clone()).await?;
-        assert!(deleted_record.is_none());
-
-        let second_delete_result = app.delete_source(source_id).await;
-        assert!(matches!(
-            second_delete_result,
-            Err(SikshyaaError::SourceNotCreated)
-        ));
-
-        Ok(())
-    }
-    #[tokio::test]
-    async fn get_sources_returns_all_sources_descending() -> Result<(), SikshyaaError> {
-        let app = SikshyaaApp::with_memory_surreal().await?;
-
-        let source_1 = app
-            .create_source(Source {
-                id: Some(RecordId::new(source::SOURCE_TABLENAME, "source-a")),
-                path: ".".to_string(),
-                pattern: "{{teacherName}}/{{grade}}/{{subject}}.mp4".to_string(),
-            })
-            .await?;
-
-        let source_2 = app
-            .create_source(Source {
-                id: Some(RecordId::new(source::SOURCE_TABLENAME, "source-b")),
-                path: ".".to_string(),
-                pattern: "{{teacherName}}/{{grade}}/{{topic}}.mp4".to_string(),
-            })
-            .await?;
-
-        let sources = app.get_sources().await?;
-
-        assert_eq!(sources.len(), 2);
-        assert_eq!(sources[0].id, source_2.id); // "source-b" comes before "source-a" in DESC order
-        assert_eq!(sources[1].id, source_1.id);
-
-        Ok(())
-    }
-    #[tokio::test]
-    async fn get_source_by_id_success() -> Result<(), SikshyaaError> {
-        let app = SikshyaaApp::with_memory_surreal().await?;
-
-        let record_id = RecordId::new(source::SOURCE_TABLENAME, "test-get-id");
-        let created_source = app
-            .create_source(Source {
-                id: Some(record_id),
-                path: ".".to_string(),
-                pattern: "{{teacherName}}/{{grade}}/{{subject}}.mp4".to_string(),
-            })
-            .await?;
-
-        let source_id = created_source.id.expect("Source ID should be set");
-
-        let fetched_source = app.get_source_by_id(source_id.clone()).await?;
-
-        assert_eq!(fetched_source.id, Some(source_id));
-        assert_eq!(fetched_source.path, ".");
-        assert_eq!(
-            fetched_source.pattern,
-            "{{teacherName}}/{{grade}}/{{subject}}.mp4"
-        );
-
-        Ok(())
-    }
-    #[tokio::test]
-    async fn get_source_by_id_not_found() -> Result<(), SikshyaaError> {
-        let app = SikshyaaApp::with_memory_surreal().await?;
-
-        // if this is not done, surreal errors saying the table does not exist
-        app.db.query("DEFINE TABLE source SCHEMALESS;").await?;
-
-        let non_existent_id = RecordId::new(source::SOURCE_TABLENAME, "non-existent-id");
-        let result = app.get_source_by_id(non_existent_id).await;
-
-        match result {
-            Err(SikshyaaError::SourceNotCreated) => Ok(()), // Expected path
-            other => panic!("Expected Err(SourceNotCreated), but got: {:?}", other),
-        }
-    }
-}
+mod tests;

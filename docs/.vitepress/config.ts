@@ -11,13 +11,17 @@ export default defineConfig({
     nav: [
       { text: "Home", link: "/" },
       { text: "Architecture", link: "/architecture" },
+      { text: "Patterns", link: "/patterns" },
       // { text: "Examples", link: "/markdown-examples" },
     ],
 
     sidebar: [
       {
         text: "Architecture",
-        items: [{ text: "Overview", link: "/architecture" }],
+        items: [
+          { text: "Overview", link: "/architecture" },
+          { text: "Pattern language", link: "/patterns" },
+        ],
       },
       {
         text: "Examples",
