@@ -1,24 +1,25 @@
 ---
-# https://vitepress.dev/reference/default-theme-home-page
 layout: home
 
 hero:
-  name: "Sikshyaa"
-  text: "An file based offline video player"
-  tagline: An offline-first video player for places without internet
+  name: Sikshyaa
+  text: Lesson videos for schools without internet
+  tagline: Copy videos onto a computer, and children can find and watch them in a few taps. A small pattern language reads class, subject and lesson straight from the file names.
   actions:
     - theme: brand
-      text: Architecture
-      link: /architecture
+      text: Get started
+      link: /guide/getting-started
     - theme: alt
-      text: API Examples
-      link: /api-examples
+      text: The pattern language
+      link: /language/
 
 features:
-  - title: Feature A
-    details: Lorem ipsum dolor sit amet, consectetur adipiscing elit
-  - title: Feature B
-    details: Lorem ipsum dolor sit amet, consectetur adipiscing elit
-  - title: Feature C
-    details: Lorem ipsum dolor sit amet, consectetur adipiscing elit
+  - title: Made for first-time computer users
+    details: Big exercise-book covers for classes and subjects, big play buttons, a Next button, and always a way back. Teacher tools stay out of the way.
+  - title: Works fully offline
+    details: Videos, fonts and the app itself run without any internet connection. The library is rebuilt from the folders, so it never goes stale.
+  - title: Any naming scheme
+    details: Each video folder has a pattern — a few lines of code that say how its files are named. The Deerwalk Learning Center convention ships as a preset.
+  - title: Checks before you ship
+    details: The library page and the sikshyaa-check tool list every video that would not show up, and why, before the drive reaches the school.
 ---
